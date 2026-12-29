@@ -93,7 +93,7 @@ jobs:
           work = pathlib.Path(sys.argv[1])
           summary = json.loads((work / "summary.json").read_text())
           print(json.dumps(summary, indent=2))
-          if summary["passedTests"] < 19 or summary["failedTests"] or summary["skippedTests"]:
+          if summary["passedTests"] < 20 or summary["failedTests"] or summary["skippedTests"]:
               raise SystemExit("Expected the complete simulator suite")
           tree = json.loads((work / "tests.json").read_text())
           if "sharedRecordReplay" not in json.dumps(tree):

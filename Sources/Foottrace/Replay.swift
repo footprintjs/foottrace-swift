@@ -102,6 +102,13 @@ struct Replay {
     state = initial
   }
 
+  // Never compare hidden intermediate payloads to choose a writer.
+  private func visible(_ query: [String], masks: [Path]) throws -> JSONValue? {
+    var projected = state
+    for mask in masks { try projected.mask(mask.parts[...]) }
+    return JSONValue.object(projected).at(query[...])
+  }
+
   mutating func apply(_ entry: Entry, at index: Int, tracking query: [String]?) throws {
     switch entry {
     case .gap(let reason):
@@ -110,22 +117,22 @@ struct Replay {
     case .bundle(let stage, let edits, let masks):
       // A direct edit counts even if the new value is equal. An edit
       // higher in the tree must change the child across the entire commit.
+      let first = query.flatMap { JSONValue.object(state).at($0[...]) }
+      var previous = first
       var direct: Verb?
       var changed: Verb?
-      var first: JSONValue?
-      var sawParent = false
       for edit in edits {
-        if let query, edit.path.parts.starts(with: query, by: sameSpelling) {
+        try state.apply(edit, at: edit.path.parts[...])
+        guard let query else { continue }
+        if edit.path.parts.starts(with: query, by: sameSpelling) {
           direct = edit.verb
           changed = nil
-        } else if let query, query.starts(with: edit.path.parts, by: sameSpelling) {
-          let before = JSONValue.object(state).at(query[...])
-          if !sawParent { first = before; sawParent = true }
-          try state.apply(edit, at: edit.path.parts[...])
-          if JSONValue.object(state).at(query[...]) != before { changed = edit.verb }
-          continue
+          previous = try visible(query, masks: masks)
+        } else if query.starts(with: edit.path.parts, by: sameSpelling) {
+          let current = try visible(query, masks: masks)
+          if previous != current { changed = edit.verb }
+          previous = current
         }
-        try state.apply(edit, at: edit.path.parts[...])
       }
       for path in masks {
         try state.mask(path.parts[...])
@@ -133,7 +140,7 @@ struct Replay {
           redactions.append(path.wire)
         }
       }
-      if sawParent, let query, first == JSONValue.object(state).at(query[...]) {
+      if let query, first == JSONValue.object(state).at(query[...]) {
         changed = nil
       }
       if let verb = changed ?? direct {

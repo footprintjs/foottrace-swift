@@ -46,7 +46,8 @@ func checkRun() throws {
 - The writer includes only the stage identifier, index and verb. An edit to a
   child contributes to a parent, and a parent replacement or deletion can
   change a child. A direct write counts even if the value stays the same.
-  A parent write counts only if the child changes across the complete commit.
+  A parent write counts only if the visible child changes across the complete commit.
+  Masked data cannot establish whether the underlying value changed.
   The last recorded write cannot prove what a concurrent stage actually read.
 - Use `["profile", "name"]` for a nested key and `["profile.name"]` for a
   literal dot. The wire separator U+001F cannot appear inside a segment.

@@ -214,3 +214,23 @@ private func readTrace(_ source: String) throws -> Trace {
     #expect(point.state == ["a": value])
   }
 }
+
+@Test func writerDependsOnlyOnVisibleChanges() throws {
+  for mask in ["p", #"p\u001fx"#] {
+    for hidden in [1, 2] {
+      let trace = try readTrace(#"""
+      {"commitLog":[
+        {"runtimeStageId":"seed","trace":[{"verb":"set","path":"p"}],"overwrite":{"p":{"x":1}}},
+        {"runtimeStageId":"hide","trace":[{"verb":"set","path":"p"}],
+         "overwrite":{"p":{"x":\#(hidden)}},"redactedPaths":["\#(mask)"]},
+        {"runtimeStageId":"repeat","trace":[{"verb":"set","path":"p"}],
+         "overwrite":{"p":{"x":3}},"redactedPaths":["\#(mask)"]}
+      ]}
+      """#)
+      for count in [2, 3] {
+        let answer = try trace.lastWriter(of: ["p", "x"], after: count)
+        #expect(answer.writer?.index == 1)
+      }
+    }
+  }
+}
