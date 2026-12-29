@@ -1,2 +1,108 @@
-# foottrace-swift
-Native read-only replay and recorded write history for Foottrace JSON records in swift.
+# Foottrace for Swift
+
+Open a saved JSON record, replay any number of commits and find the last
+recorded write to a key. This Swift 6 library runs without the original
+flowchart, a JavaScript runtime or external packages. The Swift Package
+Manager product is `Foottrace`. Deployment targets are iOS 16 and macOS 13.
+
+## Read a saved run
+
+The second stage saves a copy of the quantity. After the third stage,
+the quantity has changed to five and the copy still holds two.
+
+```swift
+import Foundation
+import Foottrace
+
+func checkRun() throws {
+  let data = Data(#"""
+  {"initialState":{},"commitLog":[
+    {"runtimeStageId":"load#0","trace":[{"path":"units","verb":"set"}],"overwrite":{"units":2}},
+    {"runtimeStageId":"save#1","trace":[{"path":"before","verb":"set","readKeys":["units"]}],"overwrite":{"before":2}},
+    {"runtimeStageId":"bump#2","trace":[{"path":"units","verb":"set","readKeys":["units"]}],"overwrite":{"units":5}}
+  ]}
+  """#.utf8)
+  let trace = try Trace(data: data)
+  let saved = try trace.state(after: 2)
+  let final = try trace.state(after: trace.commitCount)
+  let answer = try trace.lastWriter(of: ["units"], after: trace.commitCount)
+  assert(saved.state["units"] == .number(2))
+  assert(final.state["units"] == .number(5))
+  assert(final.state["before"] == .number(2))
+  assert(answer.skipped.isEmpty && answer.writer?.runtimeStageID == "bump#2")
+}
+```
+
+## Interpret the result
+
+- A `Trace` represents one scope. Load a child record separately. Zero commits
+  gives the supplied base, or an empty object with `basis == .logOnly` when
+  the record omitted it. A restored record can start partway through a run.
+- A count includes empty and skipped commits. Writer and gap positions are
+  zero-based. The log order determines replay, including concurrent branches.
+- Check `skipped` before using an answer. A damaged bundle is skipped in full,
+  with an index and reason. A later gap clears writer certainty until a new
+  recorded write to that key. The state still contains earlier visible values.
+- The writer includes only the stage identifier, index and verb. An edit to a
+  child contributes to a parent, and a parent replacement or deletion can
+  change a child. A direct write counts even if the value stays the same.
+  A parent write counts only if the child changes across the complete commit.
+  The last recorded write cannot prove what a concurrent stage actually read.
+- Use `["profile", "name"]` for a nested key and `["profile.name"]` for a
+  literal dot. The wire separator U+001F cannot appear inside a segment.
+  A missing key returns nil. A recorded JSON null is `.null`.
+
+## Input and privacy
+
+Pass UTF-8 bytes directly to `Trace(data:)`. Duplicate keys, including escaped
+aliases, cause a `TraceError`. Swift dictionaries treat some distinct Unicode
+spellings as equal. The reader rejects a pair that would collapse in one
+object, including conflicts introduced during replay. A single spelling
+is preserved. Path matching uses exact UTF-8 bytes. Native Swift dictionary
+subscripts still use Swift string equality.
+
+The reader accepts finite binary64 numbers within ±9,007,199,254,740,991.
+Fractions follow binary64 rounding. Nonzero input that rounds to zero fails.
+The maximum JSON depth and path length are 120. Each query replays the
+requested prefix in memory. Choose an appropriate input size and thread
+for your app. Records and snapshots are immutable and Sendable.
+
+Use the [delta record rules](https://github.com/footprintjs/footprint-spec/blob/v1.0.0/rules/contract.md).
+Set and append use `overwrite`, merge uses `updates`, and delete requires
+no payload. A missing set payload is a gap. Append retains duplicates.
+A merge of two arrays combines unique primitives in first-seen order while
+keeping each object and array. An empty patch array clears the destination.
+
+`redactedPaths` lists historical marks, including paths later rewritten.
+The reader masks marked values with `"REDACTED"` even when a bundle supplied
+an ordinary value. A path through an array or scalar masks that whole value.
+An unmarked literal marker is ordinary data. Protect the original record,
+earlier snapshots, keys and metadata. The reader cannot identify unmarked
+private values. It does not provide encryption or erase input bytes.
+
+## Development
+
+Run `swift test` and `swift test -c release`. The library includes no test
+fixtures in its product. The test target checks saved examples from
+[Footprint Spec 1.0.0](https://github.com/footprintjs/footprint-spec/releases/tag/v1.0.0)
+and malformed inputs. The [record contract](https://github.com/footprintjs/foottrace/blob/0d50d8c394cb17dd9d6aef7cc8737e3ff2e57bd4/docs/guides/record-contract.md)
+also describes read windows, causal queries and stored logs, which are
+outside this reader's scope.
+
+[MIT license](LICENSE)
+
+## Shared tests
+
+The native test suite includes the same JSON examples in [Rust](https://github.com/footprintjs/foottrace-rust) and [Swift](https://github.com/footprintjs/foottrace-swift). The dataset has SHA-256 `4742b80c4bffd74e0e16248f6bab18554b8dad1fe01863f8de9ddb3139ace778`. It contains only synthetic records. Each row keeps the record as a JSON string so the reader sees its original path spelling and each commit in the order supplied.
+
+| Source of the expectations | Records | State checks |
+| --- | ---: | ---: |
+| [Footprint Spec 1.0.0](https://github.com/footprintjs/footprint-spec/tree/v1.0.0) core charts | 40 | 168 |
+| Optional scenarios | 71 | 289 |
+| Failure and recovery scenarios | 91 | 379 |
+| Boundary cases | 17 | 17 |
+| All six legal fork orders | 6 | 42 |
+
+The nine core charts are each represented by the fixture, FootPrintJS 17.0.1, Rust 0.2.0 and Swift 0.1.0. These 36 chart comparisons include four separate child records. The remaining scenarios check replay of visible history. Execution policy belongs to the engines. Of the optional positions, 150 came solely from TypeScript Foottrace 4.6.3. Tests also ask 40 last-writer questions.
+
+Two deliberately inconsistent records exercise stricter behavior than the TypeScript reference. A missing set payload produces a gap. A value marked as redacted is masked even when the producer left its original payload in place. Review [the record contract](https://github.com/footprintjs/foottrace/blob/0d50d8c394cb17dd9d6aef7cc8737e3ff2e57bd4/docs/guides/record-contract.md) before writing your own records.
