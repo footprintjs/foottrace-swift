@@ -92,6 +92,20 @@ outside this reader's scope.
 
 [MIT license](LICENSE)
 
+## Array positions and initial values
+
+A segment such as `"1"` addresses the second element in an existing array.
+It remains an ordinary key on an object. A write can update an element or
+extend the array by one. A named array property or a hole created by a write
+or deletion cannot be preserved in JSON. The reader reports an invalid path
+and skips that whole commit. Use a whole-array set to remove or reorder items.
+
+When an initial state is supplied, a write above a child is compared against
+that starting value. A log-only query can give a different answer because
+it has no evidence of the previous value. For example, deleting a parent
+that was present only in the initial state removes its child, even if no
+earlier commit wrote the child.
+
 ## Shared tests
 
 The native test suite includes the same JSON examples in [Rust](https://github.com/footprintjs/foottrace-rust) and [Swift](https://github.com/footprintjs/foottrace-swift). The dataset has SHA-256 `4742b80c4bffd74e0e16248f6bab18554b8dad1fe01863f8de9ddb3139ace778`. It contains only synthetic records. Each row keeps the record as a JSON string so the reader sees its original path spelling and each commit in the order supplied.

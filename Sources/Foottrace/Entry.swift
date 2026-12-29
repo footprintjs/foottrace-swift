@@ -72,7 +72,7 @@ enum Entry: Sendable {
       if verb == .append && !masked {
         guard case .array = payload else { self = .gap(.invalidAppend); return }
       }
-      edits.append(Edit(path: path, verb: verb, payload: masked ? .masked : payload))
+      edits.append(Edit(path: path, verb: verb, payload: payload))
     }
     self = .bundle(stage: stage, edits: edits, masks: masks)
   }

@@ -51,11 +51,23 @@ public enum JSONValue: Sendable, Equatable, Codable {
   func at(_ path: ArraySlice<String>) -> Self? {
     var item = self
     for key in path {
-      guard case let .object(fields) = item, let next = fields.exact(key) else { return nil }
-      item = next
+      switch item {
+      case .object(let fields):
+        guard let next = fields.exact(key) else { return nil }
+        item = next
+      case .array(let items):
+        guard let i = arrayIndex(key), items.indices.contains(i) else { return nil }
+        item = items[i]
+      default: return nil
+      }
     }
     return item
   }
+}
+
+func arrayIndex(_ key: String) -> Int? {
+  guard let i = Int(key), i >= 0, sameSpelling(String(i), key) else { return nil }
+  return i
 }
 
 func sameSpelling(_ a: String, _ b: String) -> Bool {

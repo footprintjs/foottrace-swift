@@ -234,3 +234,57 @@ private func readTrace(_ source: String) throws -> Trace {
     }
   }
 }
+
+@Test func overlapAlwaysHidesTheSubtree() throws {
+  for masks in [#"["p","p\u001fx"]"#, #"["p\u001fx","p"]"#] {
+    for value in ["{}", #"{"x":"REDACTED"}"#, #"{"x":1}"#] {
+      let trace = try readTrace(#"""
+      {"commitLog":[
+        {"runtimeStageId":"seed","trace":[{"verb":"set","path":"p"}],"overwrite":{"p":{"x":"REDACTED"}}},
+        {"runtimeStageId":"hide","trace":[{"path":"p","verb":"set"},{"path":"p","verb":"merge"}],
+         "overwrite":{"p":\#(value)},"updates":{"p":{"x":1}},"redactedPaths":\#(masks)}
+      ]}
+      """#)
+      #expect(try trace.state(after: 2).state == ["p": .string("REDACTED")])
+      let writer = try #require(trace.lastWriter(of: ["p","x"], after: 2).writer)
+      #expect(writer.index == 1)
+      #expect(writer.verb == .set)
+    }
+  }
+}
+
+@Test func overlapUnrelatedTransientSpellingIsNotAnAmbiguousPair() throws {
+  let trace = try readTrace(#"""
+  {"initialState":{"p":{"é":1}},"commitLog":[
+    {"runtimeStageId":"change","trace":[{"path":"q","verb":"set"},{"path":"p","verb":"set"}],
+     "overwrite":{"q":2,"p":{"e\u0301":3}},"redactedPaths":["p\u001fe\u0301"]}
+  ]}
+  """#)
+  #expect(try trace.state(after: 1).state["p"] == .object(["e\u{301}": .string("REDACTED")]))
+  #expect(try trace.lastWriter(of: ["q"], after: 1).writer?.index == 0)
+}
+
+@Test func denseIndicesAndUnrepresentableHoles() throws {
+  let trace = try readTrace(#"""
+  {"commitLog":[
+    {"runtimeStageId":"numbers","trace":[{"path":"a","verb":"set"}],"overwrite":{"a":[1,2]}},
+    {"runtimeStageId":"update","trace":[{"path":"a\u001f1","verb":"set"}],"overwrite":{"a":{"1":3}}},
+    {"runtimeStageId":"extend","trace":[{"path":"a\u001f2","verb":"set"}],"overwrite":{"a":[0,0,4]}},
+    {"runtimeStageId":"skip","trace":[{"path":"n","verb":"set"},{"path":"a\u001f0","verb":"delete"}],"overwrite":{"n":1}},
+    {"runtimeStageId":"sparse","trace":[{"path":"a\u001f8","verb":"set"}],"overwrite":{"a":{"8":4}}},
+    {"runtimeStageId":"named","trace":[{"path":"a\u001fother","verb":"set"}],"overwrite":{"a":{"other":42}}},
+    {"runtimeStageId":"nested","trace":[{"path":"b","verb":"set"}],"overwrite":{"b":[{"item":[3]}]}},
+    {"runtimeStageId":"extend-inner","trace":[{"path":"b\u001f0\u001fitem","verb":"append"}],"overwrite":{"b":{"0":{"item":[7]}}}}
+  ]}
+  """#)
+  #expect(try trace.state(after: 2).state["a"] == .array([.number(1),.number(3)]))
+  #expect(try trace.lastWriter(of: ["a","1"], after: 1).writer?.index == 0)
+  #expect(try trace.lastWriter(of: ["a","1"], after: 2).writer?.index == 1)
+  let end = try trace.state(after: 8)
+  #expect(end.state == [
+    "a": .array([.number(1), .number(3), .number(4)]),
+    "b": .array([.object(["item": .array([.number(3),.number(7)])])])
+  ])
+  #expect(end.skipped.map(\.index) == [3,4,5])
+  #expect(try trace.lastWriter(of: ["a","1"], after: 8).writer == nil)
+}
