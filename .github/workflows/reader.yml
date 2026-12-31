@@ -1,0 +1,101 @@
+name: Reader checks
+"on":
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  file-size:
+    uses: footprintjs/ci/.github/workflows/file-size.yml@f33416225e6a93ae55e98d1d3e72f69b7fa2a8d5
+    with:
+      tool_sha: 'f33416225e6a93ae55e98d1d3e72f69b7fa2a8d5'
+
+  native:
+    name: macOS and iPhone Simulator
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify the shared evidence and native source sizes
+        shell: bash
+        run: |
+          set -euo pipefail
+          git rev-parse HEAD
+          python3 - <<'PY'
+          from hashlib import sha256
+          from pathlib import Path
+          p = Path('Tests/FoottraceTests/Cases/shared.json')
+          if sha256(p.read_bytes()).hexdigest() != '4742b80c4bffd74e0e16248f6bab18554b8dad1fe01863f8de9ddb3139ace778':
+              raise SystemExit("Shared record fixture differs from the reviewed dataset")
+          sources = list(Path('Sources').rglob('*.swift'))
+          if not sources or any(len(p.read_bytes().splitlines()) > 600 for p in sources):
+              raise SystemExit("Expected native sources of 600 lines or fewer")
+          print("Verified the shared reader cases and", len(sources), "source files")
+          PY
+      - name: Test macOS debug and release
+        shell: bash
+        run: |
+          set -euo pipefail
+          swift --version
+          xcodebuild -version
+          for config in debug release; do
+            swift test --disable-xctest -c "$config" -Xswiftc -warnings-as-errors 2>&1 | tee "$RUNNER_TEMP/$config.log"
+            grep -F 'Verified 36 chart comparisons, 895 state checks and 40 writer queries' "$RUNNER_TEMP/$config.log"
+          done
+      - name: Run the package tests on an available iPhone simulator
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$(mktemp -d "$RUNNER_TEMP/foottrace-swift.XXXXXX")"
+          xcodebuild -list -json > "$work/schemes.json"
+          xcrun simctl list devices available -j > "$work/devices.json"
+          python3 - "$work" <<'PY'
+          import json, pathlib, re, subprocess, sys
+          work = pathlib.Path(sys.argv[1])
+          project = json.loads((work / "schemes.json").read_text())
+          schemes = {s for obj in project.values() if isinstance(obj, dict) for s in obj.get("schemes", [])}
+          print("Package schemes", sorted(schemes))
+          scheme = next((s for s in ("foottrace-swift-Package", "Foottrace", "foottrace-swift") if s in schemes), None)
+          if not scheme:
+              raise SystemExit("No expected Swift package scheme")
+          show = subprocess.check_output(["xcodebuild", "-showdestinations", "-scheme", scheme], text=True)
+          eligible = show.split("Ineligible destinations", 1)[0]
+          devices = json.loads((work / "devices.json").read_text())["devices"]
+          phones = []
+          for runtime, rows in devices.items():
+              version = re.search(r'\.iOS-(\d+(?:-\d+)*)$', runtime)
+              if not version:
+                  continue
+              for row in rows:
+                  if row["name"].startswith("iPhone ") and row["udid"] in eligible and row.get("isAvailable", False):
+                      phones.append((tuple(map(int, version[1].split("-"))), row["name"], row["udid"]))
+          if not phones:
+              raise SystemExit("No available iPhone simulator supports this scheme")
+          version, name, udid = max(phones)
+          print("Selected", scheme, name, "iOS", ".".join(map(str, version)), udid)
+          (work / "scheme").write_text(scheme)
+          (work / "udid").write_text(udid)
+          PY
+          xcodebuild -scheme "$(cat "$work/scheme")" \
+            -destination "platform=iOS Simulator,id=$(cat "$work/udid")" \
+            -destination-timeout 180 -derivedDataPath "$work/build" \
+            -resultBundlePath "$work/tests.xcresult" -only-testing:FoottraceTests test
+          for kind in summary tests; do
+            xcrun xcresulttool get test-results "$kind" --path "$work/tests.xcresult" > "$work/$kind.json"
+          done
+          python3 - "$work" <<'PY'
+          import json, pathlib, sys
+          work = pathlib.Path(sys.argv[1])
+          summary = json.loads((work / "summary.json").read_text())
+          print(json.dumps(summary, indent=2))
+          if summary["passedTests"] < 23 or summary["failedTests"] or summary["skippedTests"]:
+              raise SystemExit("Expected the complete simulator suite")
+          tree = json.loads((work / "tests.json").read_text())
+          if "sharedRecordReplay" not in json.dumps(tree):
+              raise SystemExit("No simulator result for the shared cases")
+          PY
