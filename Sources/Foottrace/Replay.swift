@@ -101,17 +101,21 @@ extension Dictionary where Key == String, Value == JSONValue {
 
   /// Clear the specified field after all writes. If the visible path reaches
   /// an array or a scalar before its end, conservatively mask the whole value.
-  mutating func mask(_ path: ArraySlice<String>, projecting: Bool = false) throws {
-    guard let key = path.first else { return }
-    if projecting && exact(key) == nil { return }
+  /// Return the effective path length so a query can detect a wider mask.
+  /// For an absent value, retain the path stated by the recorder.
+  @discardableResult
+  mutating func mask(_ path: ArraySlice<String>, projecting: Bool = false) throws -> Int {
+    guard let key = path.first else { return 0 }
+    if projecting && exact(key) == nil { return path.count }
     try checkKey(key)
-    guard let present = self[key] else { return }
+    guard let present = self[key] else { return path.count }
     if path.count > 1, case var .object(nested) = present {
-      try nested.mask(path.dropFirst(), projecting: projecting)
+      let depth = try nested.mask(path.dropFirst(), projecting: projecting)
       self[key] = .object(nested)
-    } else {
-      self[key] = .masked
+      return depth + 1
     }
+    self[key] = .masked
+    return 1
   }
 }
 
@@ -120,6 +124,7 @@ struct Replay {
   var skipped: [Gap] = []
   var writer: Writer?
   var redactions: [String] = []
+  var queryMasked = false
   private var seen = Set<[UInt8]>()
 
   init(_ initial: [String: JSONValue]) {
@@ -176,7 +181,12 @@ struct Replay {
         for path in masks { try state.checkMaskSpelling(path) }
       }
       for path in masks {
-        try state.mask(path.parts[...])
+        let depth = try state.mask(path.parts[...])
+        if let query, !queryMasked {
+          let effective = path.parts.prefix(depth)
+          queryMasked = effective.starts(with: query, by: sameSpelling)
+            || query.starts(with: effective, by: sameSpelling)
+        }
         if seen.insert(Array(path.wire.utf8)).inserted {
           redactions.append(path.wire)
         }

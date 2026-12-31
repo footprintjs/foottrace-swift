@@ -3,9 +3,10 @@ import Foundation
 /// An immutable record of a single scope. Queries count commits from zero,
 /// so asking for zero commits returns the initial state.
 public struct Trace: Sendable, CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
-  private let initial: [String: JSONValue]
-  private let basis: Basis
-  private let entries: [Entry]
+  let initial: [String: JSONValue]
+  let basis: Basis
+  let commits: [Commit]
+  let stages: StageIndex
 
   /// Parse a strict UTF-8 record, checking keys before decoding any dictionary.
   /// A malformed individual commit takes up its original position as a gap.
@@ -22,10 +23,11 @@ public struct Trace: Sendable, CustomStringConvertible, CustomDebugStringConvert
       initial = [:]
       basis = .logOnly
     }
-    entries = log.map { Entry($0) }
+    commits = log.map(Commit.init)
+    stages = StageIndex(root: root, commits: commits)
   }
 
-  public var commitCount: Int { entries.count }
+  public var commitCount: Int { commits.count }
   public var description: String { "Trace(\(commitCount) commits)" }
   public var debugDescription: String { description }
   public var customMirror: Mirror { Mirror(self, children: ["commitCount": commitCount]) }
@@ -41,17 +43,21 @@ public struct Trace: Sendable, CustomStringConvertible, CustomDebugStringConvert
   /// A partial write can be the latest without being the only source of a value.
   /// This cannot establish what a concurrent reader actually saw.
   public func lastWriter(of path: [String], after count: Int) throws -> WriterResult {
-    guard !path.isEmpty, path.count <= RecordInput.depthLimit,
-          !path.contains(where: { $0.utf8.contains(31) }) else { throw TraceError.invalidPath }
+    try validate(path)
     let result = try replay(count, tracking: path)
     return WriterResult(writer: result.writer, basis: basis, skipped: result.skipped)
   }
 
-  private func replay(_ count: Int, tracking query: [String]?) throws -> Replay {
+  func validate(_ path: [String]) throws {
+    guard !path.isEmpty, path.count <= RecordInput.depthLimit,
+          !path.contains(where: { $0.utf8.contains(31) }) else { throw TraceError.invalidPath }
+  }
+
+  func replay(_ count: Int, tracking query: [String]?) throws -> Replay {
     guard (0...commitCount).contains(count) else { throw TraceError.outOfBounds }
     var result = Replay(initial)
     for i in 0..<count {
-      try result.apply(entries[i], at: i, tracking: query)
+      try result.apply(commits[i].entry, at: i, tracking: query)
     }
     return result
   }

@@ -56,6 +56,76 @@ func checkRun() throws {
   literal dot. The wire separator U+001F cannot appear inside a segment.
   A missing key returns nil. A recorded JSON null is `.null`.
 
+## Read sources and unchanged writes
+
+These two queries are available in this source checkout. Version 0.1.0
+predates them. Both return immutable, Sendable evidence without field values.
+
+```swift
+import Foundation
+import Foottrace
+
+func investigate(_ data: Data) throws {
+  let trace = try Trace(data: data)
+  let sources = try trace.readSources(of: ["units"], at: 2)
+  let retained = try trace.unchangedWrites(to: "units", before: 3)
+
+  if sources.recorded && sources.gaps.isEmpty {
+    print("Earlier writer", sources.before as Any, "Possible later writers", sources.during)
+  }
+  for write in retained.writes {
+    print(write.index, write.stageID, write.readKeys)
+  }
+  print("Evidence gaps", sources.gaps, retained.gaps)
+}
+```
+
+### Which writes might a stage have seen?
+
+Use `readSources(of:at:)` with the zero-based position of the stage's first
+commit. Suppose two writers at positions 0 and 1 both set `units`. A reader
+commits at position 2.
+
+| Timing on the reader | `before` | `during` | What the record supports |
+| --- | --- | --- | --- |
+| No stamps | 1 | `[]` | Commit order is the fallback. Timing is unverified. |
+| `beganAt: 1` | 0 | `[]` | The reader looked before the second write. |
+| `beganAt: 1, sawUntil: 2` | 0 | `[1]` | Either write could have supplied the read. |
+
+`before` is the last writer strictly before the earliest look. `during`
+lists writers up to the exclusive end of the window. Producer counts are
+mapped back to positions in the supplied log, including filtered logs and
+index restarts. The reader itself is excluded. An inconsistent window
+widens the range and adds `.invalidWindow`. A skipped commit clears prior
+attribution and adds `.commitGap`. A relevant mask adds `.redacted`.
+
+`initial` reports whether the initial state held the path. An explicit null
+counts as `.present`. Without an initial state, the result is `.unknown`.
+Check `recorded` separately. Only the exact path named in a trace row's
+`readKeys` confirms a read. A missing name yields `.unconfirmedRead`.
+A second commit with the same runtime stage ID also gets `.continuation`.
+Such queries can locate possible writers but cannot confirm a new read.
+
+### Did a stage keep a write that did not appear in the log?
+
+Use `unchangedWrites(to:before:)` for a root key. The cutoff ranges from
+zero through `commitCount`, exclusive of the position supplied. The reader
+checks the interval after the last recorded edit of this key or a child.
+It joins an unambiguous root commit to its execution-tree stage by runtime
+and stage IDs. A retained `stageWrites` key can identify an attempted write.
+The result includes read names from `stageReads` and `undefinedReadKeys`
+in UTF-8 order. It makes no comparison between private values and cannot
+prove a calculation.
+
+Check `gaps` even when there are examples. Each reason appears once, with
+the first affected index or `nil` for a problem with the whole query.
+Missing stage data, a repeated stage ID, a child scope, a mismatched run
+or a broken log can leave evidence unavailable. A dot or wire separator
+in the root key yields `.ambiguousKey`. An empty write bag can mean
+`.trackingUnverified`. Saved capture metadata cannot establish complete
+live tracking. Matching capture restrictions still apply within their
+recorded interval. A relevant redaction suppresses the examples.
+
 ## Input and privacy
 
 Pass UTF-8 bytes directly to `Trace(data:)`. Duplicate keys, including escaped
@@ -93,8 +163,9 @@ Run `swift test` and `swift test -c release`. The library includes no test
 fixtures in its product. The test target checks saved examples from
 [Footprint Spec 1.0.0](https://github.com/footprintjs/footprint-spec/releases/tag/v1.0.0)
 and malformed inputs. The [record contract](https://github.com/footprintjs/foottrace/blob/0d50d8c394cb17dd9d6aef7cc8737e3ff2e57bd4/docs/guides/record-contract.md)
-also describes read windows, causal queries and stored logs, which are
-outside this reader's scope.
+also describes causal queries and stored logs, which are outside this
+reader's scope. See the [reader contract adapter](scripts/README.md) to
+run questions from the shared companion against this checkout.
 
 [MIT license](LICENSE)
 
