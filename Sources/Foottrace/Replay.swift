@@ -47,6 +47,7 @@ extension JSONValue {
 private struct Operation {
   let verb: Verb
   let payload: JSONValue
+  let cleared: Bool
 
   // Keep an absent slot distinct from .null. A sparse array or a named
   // array property cannot be represented as a JSON array.
@@ -88,6 +89,12 @@ extension Dictionary where Key == String, Value == JSONValue {
     guard let key = path.first else { throw TraceError.invalidPath }
     if edit.verb == .delete && exact(key) == nil { return }
     try checkKey(key)
+    // A clear omits an object field but keeps the index of a list item.
+    // Unlike delete, its set still creates the enclosing containers.
+    if edit.cleared && path.count == 1 {
+      self.removeValue(forKey: key)
+      return
+    }
     self[key] = try edit.applying(to: self[key], at: path.dropFirst())
   }
 
@@ -129,9 +136,37 @@ struct Replay {
   var redactions: [String] = []
   var queryMasked = false
   private var seen = Set<[UInt8]>()
+  private var pendingClears: [Path] = []
 
   init(_ initial: [String: JSONValue]) {
     state = initial
+  }
+
+  // An omitted JSON field can still be an own slot for a later mask. Track
+  // the original spelling and only update it after the whole step succeeds.
+  private mutating func trackClears(_ edits: [Edit], masks: [Path]) throws {
+    for edit in edits where edit.payload != nil {
+      if edit.verb == .set || edit.verb == .delete {
+        pendingClears.removeAll(where: edit.path.covers)
+      }
+      if edit.cleared { pendingClears.append(edit.path) }
+    }
+    guard !pendingClears.isEmpty else { return }
+    var remaining: [Path] = []
+    for field in pendingClears {
+      // A list slot already has a visible null. A merge can also fill the
+      // field or replace any of its enclosing objects.
+      guard let key = field.parts.last,
+            case let .object(parent)? = JSONValue.object(state).at(field.parts.dropLast()),
+            parent.exact(key) == nil else { continue }
+      if masks.contains(where: field.covers) {
+        let slot = Operation(verb: .set, payload: .null, cleared: false)
+        try state.apply(slot, at: field.parts[...])
+      } else if !masks.contains(where: { $0.covers(field) }) {
+        remaining.append(field)
+      }
+    }
+    pendingClears = remaining
   }
 
   // Never compare hidden intermediate payloads to choose a writer.
@@ -163,7 +198,7 @@ struct Replay {
       for edit in edits {
         if let payload = edit.payload {
           do {
-            let operation = Operation(verb: edit.verb, payload: payload)
+            let operation = Operation(verb: edit.verb, payload: payload, cleared: edit.cleared)
             try state.apply(operation, at: edit.path.parts[...])
           } catch let reason as Gap.Reason {
             if let original { state = original }
@@ -183,6 +218,7 @@ struct Replay {
           previous = current
         }
       }
+      try trackClears(edits, masks: masks)
       if masks.count > 1 {
         for path in masks { try state.checkMaskSpelling(path) }
       }

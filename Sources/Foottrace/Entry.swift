@@ -26,6 +26,7 @@ struct Edit: Sendable {
   let verb: Verb
   /// A superseded row still records a writer, but has no separate value to apply.
   let payload: JSONValue?
+  var cleared = false
 }
 
 /// Each patch tree holds the final data for the entire commit. Index
@@ -58,6 +59,20 @@ private struct Replacements {
 }
 
 private extension JSONValue {
+  // A clear must name an omitted field in a real parent, or a list slot
+  // encoded as null. An absent list position cannot witness a write.
+  func supportsClear(_ path: Path) -> Bool {
+    guard !path.parts.contains(where: { ["constructor", "__proto__", "prototype"].contains($0) }),
+          let name = path.parts.last, let parent = at(path.parts.dropLast()) else { return false }
+    switch parent {
+    case .object(let fields): return fields[name] == nil
+    case .array(let items):
+      guard let index = arrayIndex(name), items.indices.contains(index) else { return false }
+      return items[index] == .null
+    default: return false
+    }
+  }
+
   /// A missing object field can survive a merge. A nonempty array union
   /// can preserve an existing index even if its patch has no such item.
   func replacesMissingChild(at suffix: ArraySlice<String>) -> Bool {
@@ -112,6 +127,11 @@ enum Entry: Sendable {
       guard let rawPath = item.exact("path"), let path = Path(rawPath) else {
         self = .gap(.invalidPath); return
       }
+      let clear = item.exact("cleared")
+      if let clear {
+        guard clear == .bool(true), verb == .set, bundle.exact("overwrite") != nil,
+              overwrite.supportsClear(path) else { self = .gap(.invalidPayload); return }
+      }
       if verb == .delete {
         edits.append(Edit(path: path, verb: .delete, payload: .null))
         continue
@@ -122,6 +142,13 @@ enum Entry: Sendable {
         continue
       }
       let source = verb == .merge ? updates : overwrite
+      if clear != nil {
+        // Keep an own slot for a mask at or through this field until replay
+        // has applied it. Otherwise the JSON projection omits the field.
+        let masked = masks.contains(where: { path.covers($0) })
+        edits.append(Edit(path: path, verb: verb, payload: .null, cleared: !masked))
+        continue
+      }
       guard let payload = source.at(path.parts[...]) else {
         if verb == .merge, path.parts.count > 1, index + 1 < rows.count,
            merges.replacesParent(of: path, after: index, in: updates) {

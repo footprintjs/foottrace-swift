@@ -201,6 +201,18 @@ it has no evidence of the previous value. For example, deleting a parent
 that was present only in the initial state removes its child, even if no
 earlier commit wrote the child.
 
+## Cleared values in saved records
+
+A JavaScript recorder can mark a retained `set` with `cleared: true`.
+In JSON, a cleared object field disappears and a cleared list item stays
+in place as null. The writer still counts, and a later mask can hide the
+cleared slot. A delete removes the slot. An ordinary null remains a value.
+
+The mark requires an existing parent in `overwrite` and either an omitted
+object field or a null list item. Conflicting evidence or an unexplained
+missing value leaves a gap for the whole step. Keep the original record
+when a snapshot alone would lose the distinction.
+
 ## Shared tests
 
 The native test suite includes the same JSON examples in [Rust](https://github.com/footprintjs/foottrace-rust) and [Swift](https://github.com/footprintjs/foottrace-swift). The dataset has SHA-256 `4742b80c4bffd74e0e16248f6bab18554b8dad1fe01863f8de9ddb3139ace778`. It contains only synthetic records. Each row keeps the record as a JSON string so the reader sees its original path spelling and each commit in the order supplied.
