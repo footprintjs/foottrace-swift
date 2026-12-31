@@ -28,25 +28,50 @@ struct Edit: Sendable {
   let payload: JSONValue?
 }
 
-/// The overwrite tree holds the final value for the entire commit. Index
-/// total replacements once, only when a nested write needs a look ahead.
+/// Each patch tree holds the final data for the entire commit. Index
+/// candidate replacements only when a nested write needs a look ahead.
 private struct Replacements {
   private var last = [[UInt8]: Int]()
 
-  init(_ rows: [JSONValue]) {
+  init(_ rows: [JSONValue], matching matches: (String) -> Bool) {
     for (index, row) in rows.enumerated() {
       guard case let .object(fields) = row, let verb = fields.exact("verb")?.text,
-            verb == "set" || verb == "delete", let path = fields.exact("path")?.text else { continue }
+            matches(verb), let path = fields.exact("path")?.text else { continue }
       last[Array(path.utf8)] = index
     }
   }
 
-  func replacesParent(of path: Path, after index: Int) -> Bool {
+  func replacesParent(of path: Path, after index: Int, in updates: JSONValue? = nil) -> Bool {
     // Only a separator ends a strict ancestor. UTF-8 keys distinguish
     // canonically equivalent spellings that Swift Strings would combine.
     let bytes = path.wire.utf8
+    var depth = 0
     for boundary in bytes.indices where bytes[boundary] == 31 {
-      if let position = last[Array(bytes[..<boundary])], position > index { return true }
+      depth += 1
+      guard let position = last[Array(bytes[..<boundary])], position > index else { continue }
+      guard let updates else { return true }
+      if let patch = updates.at(path.parts.prefix(depth)),
+         patch.replacesMissingChild(at: path.parts.dropFirst(depth)) { return true }
+    }
+    return false
+  }
+}
+
+private extension JSONValue {
+  /// A missing object field can survive a merge. A nonempty array union
+  /// can preserve an existing index even if its patch has no such item.
+  func replacesMissingChild(at suffix: ArraySlice<String>) -> Bool {
+    var patch = self
+    for key in suffix {
+      switch patch {
+      case .object(let fields):
+        guard let child = fields.exact(key) else { return false }
+        patch = child
+      case .array(let items):
+        return items.isEmpty || arrayIndex(key) == nil
+      default:
+        return true
+      }
     }
     return false
   }
@@ -77,7 +102,8 @@ enum Entry: Sendable {
     guard masks.count == paths.count else { self = .gap(.invalidRedactions); return }
 
     var edits = [Edit]()
-    lazy var replacements = Replacements(rows)
+    lazy var replacements = Replacements(rows) { $0 == "set" || $0 == "delete" }
+    lazy var merges = Replacements(rows) { $0 == "merge" }
     for (index, row) in rows.enumerated() {
       guard case let .object(item) = row, case let .string(name)? = item.exact("verb"),
             let verb = Verb(rawValue: name) else {
@@ -97,6 +123,11 @@ enum Entry: Sendable {
       }
       let source = verb == .merge ? updates : overwrite
       guard let payload = source.at(path.parts[...]) else {
+        if verb == .merge, path.parts.count > 1, index + 1 < rows.count,
+           merges.replacesParent(of: path, after: index, in: updates) {
+          edits.append(Edit(path: path, verb: verb, payload: nil))
+          continue
+        }
         self = .gap(.missingPayload); return
       }
       let masked = masks.contains(where: { $0.covers(path) })

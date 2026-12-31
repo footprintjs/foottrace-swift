@@ -154,6 +154,17 @@ for those earlier rows. For example, setting a child and then replacing its
 parent with an empty object leaves the empty object. A missing value still
 causes a gap for a surviving write, including a merge with a missing patch.
 
+The shared `updates` tree can also lose a child patch when a later merge
+replaces a parent. The reader keeps the child writer if a scalar, null,
+or an empty array replaces the branch. A nonempty array replaces named
+fields, but its union can preserve an indexed child. A missing object
+field or a missing indexed patch in that union still causes a gap.
+An available child patch always runs in order.
+
+On a list, `0` is an index. Names like `01` and `note` are valid on
+objects only. An unmasked append needs an array tail. Invalid list
+writes or tails leave the entire commit unapplied.
+
 `redactedPaths` lists historical marks, including paths later rewritten.
 The reader masks marked values with `"REDACTED"` even when a bundle supplied
 an ordinary value. A path through an array or scalar masks that whole value.
