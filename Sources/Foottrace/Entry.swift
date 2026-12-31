@@ -24,7 +24,32 @@ struct Path: Sendable {
 struct Edit: Sendable {
   let path: Path
   let verb: Verb
-  let payload: JSONValue
+  /// A superseded row still records a writer, but has no separate value to apply.
+  let payload: JSONValue?
+}
+
+/// The overwrite tree holds the final value for the entire commit. Index
+/// total replacements once, only when a nested write needs a look ahead.
+private struct Replacements {
+  private var last = [[UInt8]: Int]()
+
+  init(_ rows: [JSONValue]) {
+    for (index, row) in rows.enumerated() {
+      guard case let .object(fields) = row, let verb = fields.exact("verb")?.text,
+            verb == "set" || verb == "delete", let path = fields.exact("path")?.text else { continue }
+      last[Array(path.utf8)] = index
+    }
+  }
+
+  func replacesParent(of path: Path, after index: Int) -> Bool {
+    // Only a separator ends a strict ancestor. UTF-8 keys distinguish
+    // canonically equivalent spellings that Swift Strings would combine.
+    let bytes = path.wire.utf8
+    for boundary in bytes.indices where bytes[boundary] == 31 {
+      if let position = last[Array(bytes[..<boundary])], position > index { return true }
+    }
+    return false
+  }
 }
 
 enum Entry: Sendable {
@@ -52,7 +77,8 @@ enum Entry: Sendable {
     guard masks.count == paths.count else { self = .gap(.invalidRedactions); return }
 
     var edits = [Edit]()
-    for row in rows {
+    lazy var replacements = Replacements(rows)
+    for (index, row) in rows.enumerated() {
       guard case let .object(item) = row, case let .string(name)? = item.exact("verb"),
             let verb = Verb(rawValue: name) else {
         self = .gap(.invalidVerb); return
@@ -62,6 +88,11 @@ enum Entry: Sendable {
       }
       if verb == .delete {
         edits.append(Edit(path: path, verb: .delete, payload: .null))
+        continue
+      }
+      if verb != .merge, path.parts.count > 1, index + 1 < rows.count,
+         replacements.replacesParent(of: path, after: index) {
+        edits.append(Edit(path: path, verb: verb, payload: nil))
         continue
       }
       let source = verb == .merge ? updates : overwrite

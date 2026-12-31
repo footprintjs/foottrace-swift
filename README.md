@@ -143,9 +143,16 @@ for your app. Records and snapshots are immutable and Sendable.
 
 Use the [delta record rules](https://github.com/footprintjs/footprint-spec/blob/v1.0.0/rules/contract.md).
 Set and append use `overwrite`, merge uses `updates`, and delete requires
-no payload. A missing set payload is a gap. Append retains duplicates.
+no payload. Append retains duplicates.
 A merge of two arrays combines unique primitives in first-seen order while
 keeping each object and array. An empty patch array clears the destination.
+
+**Migration:** Each commit stores one final overwrite tree. If a later row
+sets or deletes a parent, earlier sets and appends below it still count as
+recorded writes. Replay applies the replacement and needs no separate value
+for those earlier rows. For example, setting a child and then replacing its
+parent with an empty object leaves the empty object. A missing value still
+causes a gap for a surviving write, including a merge with a missing patch.
 
 `redactedPaths` lists historical marks, including paths later rewritten.
 The reader masks marked values with `"REDACTED"` even when a bundle supplied

@@ -44,7 +44,10 @@ extension JSONValue {
   }
 }
 
-extension Edit {
+private struct Operation {
+  let verb: Verb
+  let payload: JSONValue
+
   // Keep an absent slot distinct from .null. A sparse array or a named
   // array property cannot be represented as a JSON array.
   fileprivate func applying(to previous: JSONValue?, at path: ArraySlice<String>) throws -> JSONValue? {
@@ -81,7 +84,7 @@ extension Edit {
 }
 
 extension Dictionary where Key == String, Value == JSONValue {
-  mutating func apply(_ edit: Edit, at path: ArraySlice<String>) throws {
+  fileprivate mutating func apply(_ edit: Operation, at path: ArraySlice<String>) throws {
     guard let key = path.first else { throw TraceError.invalidPath }
     if edit.verb == .delete && exact(key) == nil { return }
     try checkKey(key)
@@ -158,13 +161,16 @@ struct Replay {
       var changed: Verb?
       let original = edits.contains(where: { $0.path.parts.count > 1 }) ? state : nil
       for edit in edits {
-        do {
-          try state.apply(edit, at: edit.path.parts[...])
-        } catch let reason as Gap.Reason {
-          if let original { state = original }
-          skipped.append(Gap(index: index, reason: reason))
-          writer = nil
-          return
+        if let payload = edit.payload {
+          do {
+            let operation = Operation(verb: edit.verb, payload: payload)
+            try state.apply(operation, at: edit.path.parts[...])
+          } catch let reason as Gap.Reason {
+            if let original { state = original }
+            skipped.append(Gap(index: index, reason: reason))
+            writer = nil
+            return
+          }
         }
         guard let query else { continue }
         if edit.path.parts.starts(with: query, by: sameSpelling) {
