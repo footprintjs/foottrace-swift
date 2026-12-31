@@ -88,6 +88,17 @@ extension Dictionary where Key == String, Value == JSONValue {
     self[key] = try edit.applying(to: self[key], at: path.dropFirst())
   }
 
+  // Check every path against the same final edits. Masking a parent first
+  // would otherwise hide a conflicting spelling deeper in the object.
+  func checkMaskSpelling(_ path: Path) throws {
+    var fields = self
+    for key in path.parts {
+      try fields.checkKey(key)
+      guard case .object(let nested) = fields[key] else { return }
+      fields = nested
+    }
+  }
+
   /// Clear the specified field after all writes. If the visible path reaches
   /// an array or a scalar before its end, conservatively mask the whole value.
   mutating func mask(_ path: ArraySlice<String>, projecting: Bool = false) throws {
@@ -160,6 +171,9 @@ struct Replay {
           if previous != current { changed = edit.verb }
           previous = current
         }
+      }
+      if masks.count > 1 {
+        for path in masks { try state.checkMaskSpelling(path) }
       }
       for path in masks {
         try state.mask(path.parts[...])

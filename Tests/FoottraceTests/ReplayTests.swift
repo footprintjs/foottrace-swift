@@ -288,3 +288,28 @@ private func readTrace(_ source: String) throws -> Trace {
   #expect(end.skipped.map(\.index) == [3,4,5])
   #expect(try trace.lastWriter(of: ["a","1"], after: 8).writer == nil)
 }
+
+@Test func overlappingMasksCheckSpellingBeforeHidingTheParent() throws {
+  for key in ["é", "e\u{301}"] {
+    for field in ["é", "e\u{301}"] {
+      let child = "p\u{1f}inner\u{1f}" + field
+      for marks in [["p", child], [child, "p"]] {
+        let encoded = String(decoding: try JSONEncoder().encode(marks), as: UTF8.self)
+        let trace = try readTrace(#"""
+        {"commitLog":[{"runtimeStageId":"save","trace":[{"path":"p","verb":"set"}],
+          "overwrite":{"p":{"inner":{"\#(key)":1}}},"redactedPaths":\#(encoded)}]}
+        """#)
+        #expect(try trace.state(after: 0).state.isEmpty)
+        if key.utf8.elementsEqual(field.utf8) {
+          let result = try trace.state(after: 1)
+          #expect(result.state == ["p": .string("REDACTED")])
+          #expect(result.redactedPaths.map { Array($0.utf8) } == marks.map { Array($0.utf8) })
+          #expect(try trace.lastWriter(of: ["p"], after: 1).writer?.index == 0)
+        } else {
+          #expect(throws: TraceError.conflictingKeys) { try trace.state(after: 1) }
+          #expect(throws: TraceError.conflictingKeys) { try trace.lastWriter(of: ["p"], after: 1) }
+        }
+      }
+    }
+  }
+}

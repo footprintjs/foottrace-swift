@@ -5,6 +5,9 @@ recorded write to a key. This Swift 6 library runs without the original
 flowchart, a JavaScript runtime or external packages. The Swift Package
 Manager product is `Foottrace`. Deployment targets are iOS 16 and macOS 13.
 
+In Xcode, add `https://github.com/footprintjs/foottrace-swift` as a package.
+Choose Exact Version `0.1.0` and select the `Foottrace` library product.
+
 ## Read a saved run
 
 The second stage saves a copy of the quantity. After the third stage,
@@ -77,6 +80,9 @@ keeping each object and array. An empty patch array clears the destination.
 `redactedPaths` lists historical marks, including paths later rewritten.
 The reader masks marked values with `"REDACTED"` even when a bundle supplied
 an ordinary value. A path through an array or scalar masks that whole value.
+Use the same Unicode spelling in a mask and its stored key. If their spellings
+conflict, both state and writer queries reject the record at that commit,
+even when an earlier mask in the same commit covers the whole parent.
 An unmarked literal marker is ordinary data. Protect the original record,
 earlier snapshots, keys and metadata. The reader cannot identify unmarked
 private values. It does not provide encryption or erase input bytes.
