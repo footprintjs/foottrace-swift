@@ -18,6 +18,40 @@ private enum Primitive: Hashable {
 extension JSONValue {
   static let masked = JSONValue.string("REDACTED")
 
+  // RecordInput rejects every nonfinite number. This private replay value
+  // remains distinct from null in array unions and is never exported.
+  private static let cleared = JSONValue.number(.infinity)
+
+  func restoringClears(_ paths: [Path]) -> JSONValue? {
+    guard !paths.isEmpty, case .object(var fields) = self else { return self }
+    let clear = Operation(verb: .set, payload: .cleared)
+    do {
+      for path in paths { try fields.apply(clear, at: path.parts[...]) }
+      return .object(fields)
+    } catch { return nil }
+  }
+
+  fileprivate var exported: JSONValue? {
+    switch self {
+    case .object(let fields): return .object(fields.compactMapValues { $0.exported })
+    case .array(let items): return .array(items.map { $0.exported ?? .null })
+    default: return self == .cleared ? nil : self
+    }
+  }
+
+  // A cleared key compares like an absent one, even inside an object.
+  // Arrays retain their length and a cleared slot is not an explicit null.
+  fileprivate static func matches(_ lhs: JSONValue?, _ rhs: JSONValue?) -> Bool {
+    switch (lhs, rhs) {
+    case let (.object(a)?, .object(b)?):
+      return a.allSatisfy { matches($0.value, b.exact($0.key)) }
+        && b.allSatisfy { $0.value == .cleared || a.exact($0.key) != nil }
+    case let (.array(a)?, .array(b)?):
+      return a.elementsEqual(b) { matches($0, $1) }
+    default: return (lhs ?? .cleared) == (rhs ?? .cleared)
+    }
+  }
+
   fileprivate func merging(_ patch: JSONValue) throws -> JSONValue {
     switch (self, patch) {
     case let (.object(original), .object(delta)):
@@ -44,7 +78,10 @@ extension JSONValue {
   }
 }
 
-extension Edit {
+private struct Operation {
+  let verb: Verb
+  let payload: JSONValue
+
   // Keep an absent slot distinct from .null. A sparse array or a named
   // array property cannot be represented as a JSON array.
   fileprivate func applying(to previous: JSONValue?, at path: ArraySlice<String>) throws -> JSONValue? {
@@ -81,7 +118,7 @@ extension Edit {
 }
 
 extension Dictionary where Key == String, Value == JSONValue {
-  mutating func apply(_ edit: Edit, at path: ArraySlice<String>) throws {
+  fileprivate mutating func apply(_ edit: Operation, at path: ArraySlice<String>) throws {
     guard let key = path.first else { throw TraceError.invalidPath }
     if edit.verb == .delete && exact(key) == nil { return }
     try checkKey(key)
@@ -101,29 +138,43 @@ extension Dictionary where Key == String, Value == JSONValue {
 
   /// Clear the specified field after all writes. If the visible path reaches
   /// an array or a scalar before its end, conservatively mask the whole value.
-  mutating func mask(_ path: ArraySlice<String>, projecting: Bool = false) throws {
-    guard let key = path.first else { return }
-    if projecting && exact(key) == nil { return }
+  /// Return the effective path length so a query can detect a wider mask.
+  /// For an absent value, retain the path stated by the recorder.
+  @discardableResult
+  mutating func mask(_ path: ArraySlice<String>, projecting: Bool = false) throws -> Int {
+    guard let key = path.first else { return 0 }
+    if projecting && exact(key) == nil { return path.count }
     try checkKey(key)
-    guard let present = self[key] else { return }
+    guard let present = self[key] else { return path.count }
     if path.count > 1, case var .object(nested) = present {
-      try nested.mask(path.dropFirst(), projecting: projecting)
+      let depth = try nested.mask(path.dropFirst(), projecting: projecting)
       self[key] = .object(nested)
-    } else {
-      self[key] = .masked
+      return depth + 1
     }
+    self[key] = .masked
+    return 1
   }
 }
 
 struct Replay {
-  var state: [String: JSONValue]
+  private var state: [String: JSONValue]
   var skipped: [Gap] = []
   var writer: Writer?
   var redactions: [String] = []
+  var queryMasked = false
   private var seen = Set<[UInt8]>()
+  private var hasClears = false
 
   init(_ initial: [String: JSONValue]) {
     state = initial
+  }
+
+  var snapshotState: [String: JSONValue] {
+    hasClears ? state.compactMapValues { $0.exported } : state
+  }
+
+  private func sameValue(_ lhs: JSONValue?, _ rhs: JSONValue?) -> Bool {
+    hasClears ? JSONValue.matches(lhs, rhs) : lhs == rhs
   }
 
   // Never compare hidden intermediate payloads to choose a writer.
@@ -144,7 +195,8 @@ struct Replay {
     case .gap(let reason):
       skipped.append(Gap(index: index, reason: reason))
       writer = nil
-    case .bundle(let stage, let edits, let masks):
+    case .bundle(let stage, let edits, let masks, let marked):
+      if marked { hasClears = true }
       // A direct edit counts even if the new value is equal. An edit
       // higher in the tree must change the child across the entire commit.
       let first = query.flatMap { JSONValue.object(state).at($0[...]) }
@@ -153,13 +205,16 @@ struct Replay {
       var changed: Verb?
       let original = edits.contains(where: { $0.path.parts.count > 1 }) ? state : nil
       for edit in edits {
-        do {
-          try state.apply(edit, at: edit.path.parts[...])
-        } catch let reason as Gap.Reason {
-          if let original { state = original }
-          skipped.append(Gap(index: index, reason: reason))
-          writer = nil
-          return
+        if let payload = edit.payload {
+          do {
+            let operation = Operation(verb: edit.verb, payload: payload)
+            try state.apply(operation, at: edit.path.parts[...])
+          } catch let reason as Gap.Reason {
+            if let original { state = original }
+            skipped.append(Gap(index: index, reason: reason))
+            writer = nil
+            return
+          }
         }
         guard let query else { continue }
         if edit.path.parts.starts(with: query, by: sameSpelling) {
@@ -168,7 +223,7 @@ struct Replay {
           previous = try visible(query, masks: masks)
         } else if query.starts(with: edit.path.parts, by: sameSpelling) {
           let current = try visible(query, masks: masks)
-          if previous != current { changed = edit.verb }
+          if !sameValue(previous, current) { changed = edit.verb }
           previous = current
         }
       }
@@ -176,12 +231,17 @@ struct Replay {
         for path in masks { try state.checkMaskSpelling(path) }
       }
       for path in masks {
-        try state.mask(path.parts[...])
+        let depth = try state.mask(path.parts[...])
+        if let query, !queryMasked {
+          let effective = path.parts.prefix(depth)
+          queryMasked = effective.starts(with: query, by: sameSpelling)
+            || query.starts(with: effective, by: sameSpelling)
+        }
         if seen.insert(Array(path.wire.utf8)).inserted {
           redactions.append(path.wire)
         }
       }
-      if let query, first == JSONValue.object(state).at(query[...]) {
+      if let query, sameValue(first, JSONValue.object(state).at(query[...])) {
         changed = nil
       }
       if let verb = changed ?? direct {
