@@ -6,7 +6,7 @@ flowchart, a JavaScript runtime or external packages. The Swift Package
 Manager product is `Foottrace`. Deployment targets are iOS 16 and macOS 13.
 
 In Xcode, add `https://github.com/footprintjs/foottrace-swift` as a package.
-Choose Exact Version `0.1.0` and select the `Foottrace` library product.
+Choose Exact Version `0.2.0` and select the `Foottrace` library product.
 
 ## Read a saved run
 
@@ -58,8 +58,9 @@ func checkRun() throws {
 
 ## Read sources and unchanged writes
 
-These two queries are available in this source checkout. Version 0.1.0
-predates them. Both return immutable, Sendable evidence without field values.
+Version 0.2.0 adds `readSources` and `unchangedWrites` for inspecting saved
+records. Both return immutable, Sendable evidence without field values and
+follow the [saved-record reader contract](https://github.com/footprintjs/footprint-spec/tree/reader-v0.1.0/reader).
 
 ```swift
 import Foundation
@@ -227,4 +228,4 @@ The native test suite includes the same JSON examples in [Rust](https://github.c
 
 The nine core charts are each represented by the fixture, FootPrintJS 17.0.1, Rust 0.2.0 and Swift 0.1.0. These 36 chart comparisons include four separate child records. The remaining scenarios check replay of visible history. Execution policy belongs to the engines. Of the optional positions, 150 came solely from TypeScript Foottrace 4.6.3. Tests also ask 40 last-writer questions.
 
-Two deliberately inconsistent records exercise stricter behavior than the TypeScript reference. A missing set payload produces a gap. A value marked as redacted is masked even when the producer left its original payload in place. Review [the record contract](https://github.com/footprintjs/foottrace/blob/0d50d8c394cb17dd9d6aef7cc8737e3ff2e57bd4/docs/guides/record-contract.md) before writing your own records.
+Two deliberately inconsistent records exercise stricter behavior than the historical TypeScript reference in Foottrace 4.6.3. A missing set payload produces a gap. A value marked as redacted is masked even when the producer left its original payload in place. Review [the record contract](https://github.com/footprintjs/foottrace/blob/0d50d8c394cb17dd9d6aef7cc8737e3ff2e57bd4/docs/guides/record-contract.md) before writing your own records.
