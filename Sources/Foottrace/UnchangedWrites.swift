@@ -55,7 +55,7 @@ extension Trace {
       guard history.skipped.isEmpty else { return .missing(.commitGap) }
       let change = history.writer?.index ?? -1
       for i in max(0, change)..<count {
-        if case let .bundle(_, _, paths) = commits[i].entry,
+        if case let .bundle(_, _, paths, _) = commits[i].entry,
            paths.contains(where: { sameSpelling($0.parts[0], key) }) {
           return .missing(.redacted, at: i)
         }

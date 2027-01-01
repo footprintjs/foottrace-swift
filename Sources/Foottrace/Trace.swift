@@ -35,7 +35,7 @@ public struct Trace: Sendable, CustomStringConvertible, CustomDebugStringConvert
   /// Replay the first count entries in the order supplied by the record.
   public func state(after count: Int) throws -> Snapshot {
     let result = try replay(count, tracking: nil)
-    return Snapshot(state: result.state, basis: basis, skipped: result.skipped,
+    return Snapshot(state: result.snapshotState, basis: basis, skipped: result.skipped,
                     redactedPaths: result.redactions)
   }
 

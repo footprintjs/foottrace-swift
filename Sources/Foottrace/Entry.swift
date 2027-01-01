@@ -26,7 +26,6 @@ struct Edit: Sendable {
   let verb: Verb
   /// A superseded row still records a writer, but has no separate value to apply.
   let payload: JSONValue?
-  var cleared = false
 }
 
 /// Each patch tree holds the final data for the entire commit. Index
@@ -94,7 +93,7 @@ private extension JSONValue {
 
 enum Entry: Sendable {
   case gap(Gap.Reason)
-  case bundle(stage: String, edits: [Edit], masks: [Path])
+  case bundle(stage: String, edits: [Edit], masks: [Path], hasClears: Bool)
 
   /// Compile every row before replay. One invalid row discards the entire bundle.
   init(_ raw: JSONValue) {
@@ -105,7 +104,8 @@ enum Entry: Sendable {
     guard case let .array(rows)? = bundle.exact("trace") else {
       self = .gap(.invalidTrace); return
     }
-    let overwrite = bundle.exact("overwrite") ?? .object([:])
+    let stored = bundle.exact("overwrite")
+    let overwrite = stored ?? .object([:])
     let updates = bundle.exact("updates") ?? .object([:])
     guard case .object = overwrite, case .object = updates else {
       self = .gap(.invalidPayload); return
@@ -115,6 +115,22 @@ enum Entry: Sendable {
     }
     let masks = paths.compactMap { Path($0) }
     guard masks.count == paths.count else { self = .gap(.invalidRedactions); return }
+
+    // All sets, including parent and repeated rows, read the same final tree.
+    // Check the marks against the untouched JSON before resolving any payload.
+    var clears = [Path]()
+    for case let .object(item) in rows {
+      guard let mark = item.exact("cleared") else { continue }
+      guard mark == .bool(true), item.exact("verb") == .string("set"),
+            let rawPath = item.exact("path"), let path = Path(rawPath),
+            stored != nil, overwrite.supportsClear(path) else {
+        self = .gap(.invalidPayload); return
+      }
+      clears.append(path)
+    }
+    guard let restored = overwrite.restoringClears(clears) else {
+      self = .gap(.invalidPayload); return
+    }
 
     var edits = [Edit]()
     lazy var replacements = Replacements(rows) { $0 == "set" || $0 == "delete" }
@@ -127,11 +143,6 @@ enum Entry: Sendable {
       guard let rawPath = item.exact("path"), let path = Path(rawPath) else {
         self = .gap(.invalidPath); return
       }
-      let clear = item.exact("cleared")
-      if let clear {
-        guard clear == .bool(true), verb == .set, bundle.exact("overwrite") != nil,
-              overwrite.supportsClear(path) else { self = .gap(.invalidPayload); return }
-      }
       if verb == .delete {
         edits.append(Edit(path: path, verb: .delete, payload: .null))
         continue
@@ -141,14 +152,7 @@ enum Entry: Sendable {
         edits.append(Edit(path: path, verb: verb, payload: nil))
         continue
       }
-      let source = verb == .merge ? updates : overwrite
-      if clear != nil {
-        // Keep an own slot for a mask at or through this field until replay
-        // has applied it. Otherwise the JSON projection omits the field.
-        let masked = masks.contains(where: { path.covers($0) })
-        edits.append(Edit(path: path, verb: verb, payload: .null, cleared: !masked))
-        continue
-      }
+      let source = verb == .merge ? updates : restored
       guard let payload = source.at(path.parts[...]) else {
         if verb == .merge, path.parts.count > 1, index + 1 < rows.count,
            merges.replacesParent(of: path, after: index, in: updates) {
@@ -163,6 +167,6 @@ enum Entry: Sendable {
       }
       edits.append(Edit(path: path, verb: verb, payload: payload))
     }
-    self = .bundle(stage: stage, edits: edits, masks: masks)
+    self = .bundle(stage: stage, edits: edits, masks: masks, hasClears: !clears.isEmpty)
   }
 }

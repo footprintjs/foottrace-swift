@@ -22,7 +22,7 @@ enum StageIndex: Sendable {
       guard let runtime = commit.runtimeID, let stage = commit.stageID,
             validName(runtime), validName(stage),
             commit.index == .omitted || commit.index == .count(i), commit.phase != .invalid,
-            case let .bundle(_, edits, masks) = commit.entry,
+            case let .bundle(_, edits, masks, _) = commit.entry,
             edits.allSatisfy({ validName($0.path.wire, path: true) }),
             masks.allSatisfy({ validName($0.wire, path: true) }) else {
         self = .unavailable(.commitGap)
